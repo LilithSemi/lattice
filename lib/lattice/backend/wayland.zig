@@ -79,6 +79,8 @@ pub const Wayland = struct {
     seat_id: u32 = 0,
     /// 0 if wl_seat was not bound or pointer capability absent.
     pointer_id: u32 = 0,
+    /// The application draws its own cursor over surfaces on this connection.
+    hide_host_cursor: bool = false,
     /// 0 if wl_seat was not bound or keyboard capability absent.
     keyboard_id: u32 = 0,
     /// Touch object id (deferred to Task 8; always 0 for now).

@@ -71,8 +71,8 @@ pub const LogicalEvent = union(enum) {
     zwp_linux_buffer_params_failed: void,
     /// zwp_linux_buffer_params_v1.created: async create succeeded; buffer_id is the new wl_buffer.
     zwp_linux_buffer_params_created: struct { buffer_id: u32 },
-    /// Input: wl_pointer.enter - pointer entered a surface; used for focus tracking only.
-    wl_pointer_enter: struct { surface_obj: u32 },
+    /// Input: wl_pointer.enter - pointer entered a surface; supplies the serial for cursor requests.
+    wl_pointer_enter: struct { serial: u32, surface_obj: u32 },
     wl_pointer_leave: struct { surface_obj: u32 },
     /// Input: wl_pointer.motion - cursor moved over the focused surface.
     wl_pointer_motion: struct { x: f64, y: f64 },
@@ -232,7 +232,7 @@ pub fn classify(
         const op = toOpcode(wlp.WlPointer.EventOpcode, opcode) orelse return .other;
         return switch (op) {
             // enter: args = [serial(u), surface(o), x(f), y(f)]
-            .enter => .{ .wl_pointer_enter = .{ .surface_obj = args[1].object orelse 0 } },
+            .enter => .{ .wl_pointer_enter = .{ .serial = args[0].uint, .surface_obj = args[1].object orelse 0 } },
             .leave => .{ .wl_pointer_leave = .{ .surface_obj = args[1].object orelse 0 } },
             // motion: args = [time(u), x(f), y(f)]
             .motion => .{ .wl_pointer_motion = .{ .x = args[1].fixed.toDouble(), .y = args[2].fixed.toDouble() } },
@@ -711,6 +711,11 @@ fn handleEvent(
             for (w.surfaces.items) |*win| {
                 if (win.wl_surface_id == e2.surface_obj) {
                     w.focus_surface = win.id;
+                    if (w.hide_host_cursor) {
+                        try wlp.WlPointer.setCursor(wire, gpa, ev.object_id, e2.serial, null, 0, 0);
+                        try w.conn.sendMessage(wire.finish());
+                    }
+                    break;
                 }
             }
         },
