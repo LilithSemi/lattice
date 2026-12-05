@@ -106,6 +106,7 @@ pub fn build(b: *std.Build) void {
     if (x11_modules) |modules| {
         root_module.addImport("x11", modules.x11);
         root_module.addImport("xproto", modules.x11_xproto);
+        root_module.addImport("xkbproto", modules.xkb);
     }
     root_module.addImport("drm", drm_dep.module("drm"));
     root_module.addImport("libseat", libseat_dep.module("libseat"));
@@ -266,6 +267,7 @@ const X11Modules = struct {
     xkbcommon: *std.Build.Module,
     x11: *std.Build.Module,
     xkb_xproto: *std.Build.Module,
+    xkb: *std.Build.Module,
     x11_xproto: *std.Build.Module,
 };
 
@@ -334,7 +336,7 @@ fn makeXkbcommonModule(
     module.addImport("keysym_tables", b.createModule(.{
         .root_source_file = keysyms_run.addOutputFileArg("lattice_keysym_tables.zig"),
     }));
-    return .{ .xkbcommon = module, .x11 = x11_module, .xkb_xproto = xkb_xproto, .x11_xproto = x11_xproto };
+    return .{ .xkbcommon = module, .x11 = x11_module, .xkb_xproto = xkb_xproto, .xkb = xkb, .x11_xproto = x11_xproto };
 }
 
 fn parseBackendList(
