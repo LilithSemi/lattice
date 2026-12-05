@@ -33,6 +33,8 @@ const Dispatch = struct {
 
 pub const Context = struct {
     backend: backendMod.Backend,
+    /// The backend that init picked. initWithBackend leaves it as auto.
+    kind: options_mod.BackendKind = .auto,
     running: bool = false,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, opts: options_mod.Options) !Context {
@@ -43,6 +45,12 @@ pub const Context = struct {
             .kms_device = env.get("DRM_DEVICE") orelse defaultDrmDevice(io),
         };
         const kind = try options_mod.resolveBackend(opts, probe);
+        var context = try initKind(gpa, io, env, opts, probe, kind);
+        if (context.kind == .auto) context.kind = kind;
+        return context;
+    }
+
+    fn initKind(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, opts: options_mod.Options, probe: options_mod.EnvProbe, kind: options_mod.BackendKind) !Context {
         switch (kind) {
             .wayland => {
                 if (comptime !enabled.client_wayland) return error.InvalidBackend;
@@ -70,7 +78,9 @@ pub const Context = struct {
                     error.NoSession, error.DeviceAccessDenied, error.NoDrmDevice => if (comptime enabled.client_headless) {
                         if (opts.backend == .auto) {
                             const h = try @import("backend/headless.zig").Headless.init(gpa, io);
-                            return initWithBackend(h.backend());
+                            var fallback = initWithBackend(h.backend());
+                            fallback.kind = .headless;
+                            return fallback;
                         }
                         return err;
                     } else return err,
