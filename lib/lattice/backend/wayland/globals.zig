@@ -104,6 +104,8 @@ pub const BoundIds = struct {
     wp_color_manager_id: u32 = 0,
     /// 0 if the compositor did not advertise wl_seat.
     wl_seat_id: u32 = 0,
+    /// The version bound for wl_seat. 0 if wl_seat was not bound.
+    wl_seat_version: u32 = 0,
     /// 0 if the compositor did not advertise zwp_relative_pointer_manager_v1.
     relative_pointer_manager_id: u32 = 0,
     /// 0 if the compositor did not advertise zwp_pointer_constraints_v1.
@@ -137,6 +139,7 @@ pub fn bindStandards(
     var zwp_linux_dmabuf_id: u32 = 0;
     var wp_color_manager_id: u32 = 0;
     var wl_seat_id: u32 = 0;
+    var wl_seat_version: u32 = 0;
     var relative_pointer_manager_id: u32 = 0;
     var pointer_constraints_id: u32 = 0;
     var tablet_manager_id: u32 = 0;
@@ -180,6 +183,7 @@ pub fn bindStandards(
             const oid = try client.bindGlobal(conn, registry_id, g.name, "wl_seat", ver);
             try imap.set(oid, &wlp.WlSeat.interface);
             wl_seat_id = oid;
+            wl_seat_version = ver;
         } else if (std.mem.eql(u8, g.interface, "zwp_relative_pointer_manager_v1")) {
             const ver = @min(g.version, rp.ZwpRelativePointerManagerV1.version);
             const oid = try client.bindGlobal(conn, registry_id, g.name, "zwp_relative_pointer_manager_v1", ver);
@@ -215,6 +219,7 @@ pub fn bindStandards(
         .zwp_linux_dmabuf_id = zwp_linux_dmabuf_id,
         .wp_color_manager_id = wp_color_manager_id,
         .wl_seat_id = wl_seat_id,
+        .wl_seat_version = wl_seat_version,
         .relative_pointer_manager_id = relative_pointer_manager_id,
         .pointer_constraints_id = pointer_constraints_id,
         .tablet_manager_id = tablet_manager_id,

@@ -77,6 +77,8 @@ pub const Wayland = struct {
     wp_color_manager_id: u32,
     /// 0 if the parent compositor did not advertise wl_seat.
     seat_id: u32 = 0,
+    seat_version: u32 = 0,
+    relative_pointer_manager_id: u32 = 0,
     /// 0 if wl_seat was not bound or pointer capability absent.
     pointer_id: u32 = 0,
     /// The application draws its own cursor over surfaces on this connection.
@@ -414,39 +416,15 @@ pub const Wayland = struct {
             .output_accums = output_accums,
         };
 
-        // 10. Bind wl_seat and create pointer + keyboard objects so input events arrive.
+        // 10. Bind wl_seat and create the input objects for the devices the seat has.
         self.seat_id = bound.wl_seat_id;
+        self.seat_version = bound.wl_seat_version;
+        self.relative_pointer_manager_id = bound.relative_pointer_manager_id;
         self.seat_caps = seat_caps_init;
-        if (self.seat_id != 0) {
-            const w = &self.conn.wire_writer;
+        try self.syncSeatDevices(seat_caps_init);
 
-            self.pointer_id = self.conn.objects.allocId();
-            try wlp.WlSeat.getPointer(w, gpa, self.seat_id, self.pointer_id);
-            try self.conn.sendMessage(w.finish());
-            try self.imap.set(self.pointer_id, &wlp.WlPointer.interface);
-
-            self.keyboard_id = self.conn.objects.allocId();
-            try wlp.WlSeat.getKeyboard(w, gpa, self.seat_id, self.keyboard_id);
-            try self.conn.sendMessage(w.finish());
-            try self.imap.set(self.keyboard_id, &wlp.WlKeyboard.interface);
-
-            // Touch is created lazily on wl_seat.capabilities: get_touch on a seat
-            // that never had the touch capability is a protocol violation that would
-            // disconnect us, and most seats have no touchscreen. See dispatch.zig's
-            // wl_seat_capabilities handling.
-        }
-
-        // 11. Store pointer_constraints_id and create an always-on zwp_relative_pointer_v1
-        //     if both the manager and a pointer object exist.
+        // 11. Store pointer_constraints_id.
         self.pointer_constraints_id = bound.pointer_constraints_id;
-        if (bound.relative_pointer_manager_id != 0 and self.pointer_id != 0) {
-            const w = &self.conn.wire_writer;
-            const rp_id = self.conn.objects.allocId();
-            try rp.ZwpRelativePointerManagerV1.getRelativePointer(w, gpa, bound.relative_pointer_manager_id, rp_id, self.pointer_id);
-            try self.conn.sendMessage(w.finish());
-            try self.imap.set(rp_id, &rp.ZwpRelativePointerV1.interface);
-            self.relative_pointer_id = rp_id;
-        }
 
         // 12. Bind tablet seat if the parent advertised zwp_tablet_manager_v2 and we have a seat.
         self.tablet_manager_id = bound.tablet_manager_id;
@@ -1412,6 +1390,82 @@ pub const Wayland = struct {
     /// Tear down the active parent pointer constraint (locked or confined) if any.
     /// Calls the correct destroy request based on active_constraint_kind, removes
     /// the object from imap, and clears active_constraint_id / active_constraint_kind.
+    /// Create or release the pointer, keyboard and touch objects so they match the
+    /// seat's advertised capabilities. A request for a device the seat lacks is a
+    /// protocol error and the parent drops the connection.
+    pub fn syncSeatDevices(self: *Wayland, caps: event_mod.SeatCapabilities) !void {
+        if (self.seat_id == 0) return;
+        const gpa = self.gpa;
+        const w = &self.conn.wire_writer;
+        const can_release = self.seat_version >= 3;
+
+        if (caps.pointer) {
+            if (self.pointer_id == 0) {
+                const pid = self.conn.objects.allocId();
+                try wlp.WlSeat.getPointer(w, gpa, self.seat_id, pid);
+                try self.conn.sendMessage(w.finish());
+                try self.imap.set(pid, &wlp.WlPointer.interface);
+                self.pointer_id = pid;
+
+                if (self.relative_pointer_manager_id != 0) {
+                    const rp_id = self.conn.objects.allocId();
+                    try rp.ZwpRelativePointerManagerV1.getRelativePointer(w, gpa, self.relative_pointer_manager_id, rp_id, pid);
+                    try self.conn.sendMessage(w.finish());
+                    try self.imap.set(rp_id, &rp.ZwpRelativePointerV1.interface);
+                    self.relative_pointer_id = rp_id;
+                }
+            }
+        } else if (self.pointer_id != 0) {
+            self.destroyActiveConstraint();
+            if (self.relative_pointer_id != 0) {
+                rp.ZwpRelativePointerV1.destroy(w, gpa, self.relative_pointer_id) catch {};
+                self.conn.sendMessage(w.finish()) catch {};
+                self.imap.remove(self.relative_pointer_id);
+                self.relative_pointer_id = 0;
+            }
+            if (can_release) {
+                wlp.WlPointer.release(w, gpa, self.pointer_id) catch {};
+                self.conn.sendMessage(w.finish()) catch {};
+            }
+            self.imap.remove(self.pointer_id);
+            self.pointer_id = 0;
+        }
+
+        if (caps.keyboard) {
+            if (self.keyboard_id == 0) {
+                const kid = self.conn.objects.allocId();
+                try wlp.WlSeat.getKeyboard(w, gpa, self.seat_id, kid);
+                try self.conn.sendMessage(w.finish());
+                try self.imap.set(kid, &wlp.WlKeyboard.interface);
+                self.keyboard_id = kid;
+            }
+        } else if (self.keyboard_id != 0) {
+            if (can_release) {
+                wlp.WlKeyboard.release(w, gpa, self.keyboard_id) catch {};
+                self.conn.sendMessage(w.finish()) catch {};
+            }
+            self.imap.remove(self.keyboard_id);
+            self.keyboard_id = 0;
+        }
+
+        if (caps.touch) {
+            if (self.touch_id == 0) {
+                const tid = self.conn.objects.allocId();
+                try wlp.WlSeat.getTouch(w, gpa, self.seat_id, tid);
+                try self.conn.sendMessage(w.finish());
+                try self.imap.set(tid, &wlp.WlTouch.interface);
+                self.touch_id = tid;
+            }
+        } else if (self.touch_id != 0) {
+            if (can_release) {
+                wlp.WlTouch.release(w, gpa, self.touch_id) catch {};
+                self.conn.sendMessage(w.finish()) catch {};
+            }
+            self.imap.remove(self.touch_id);
+            self.touch_id = 0;
+        }
+    }
+
     fn destroyActiveConstraint(self: *Wayland) void {
         if (self.active_constraint_id == 0) return;
         const gpa = self.gpa;

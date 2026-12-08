@@ -740,20 +740,10 @@ fn handleEvent(
                 sink(sink_ctx, .{ .seat_capabilities = new_caps });
             }
 
-            // Create the touch object only once the seat advertises touch. Issuing
-            // get_touch on a seat that never had the touch capability is a protocol
-            // violation that disconnects us, and most seats have no touchscreen.
-            // (Pointer/keyboard are created optimistically at bind time since a
-            // nested parent always advertises them.)
-            if (w.seat_id != 0 and w.touch_id == 0 and (cap.caps & wlp.WlSeat.Capability.touch) != 0) {
-                // Commit w.touch_id only after all three steps succeed, so a failure
-                // leaves it 0 and a later capabilities event can retry.
-                const tid = w.conn.objects.allocId();
-                wlp.WlSeat.getTouch(wire, gpa, w.seat_id, tid) catch return;
-                try w.conn.sendMessage(wire.finish());
-                try w.imap.set(tid, &wlp.WlTouch.interface);
-                w.touch_id = tid;
-            }
+            // Issuing get_pointer, get_keyboard or get_touch for a device the seat
+            // lacks is a protocol error that disconnects us, so the objects follow
+            // the advertised capabilities.
+            try w.syncSeatDevices(new_caps);
         },
 
         .wl_keyboard_keymap => |km| {
