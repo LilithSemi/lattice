@@ -258,7 +258,7 @@ pub const Wayland = struct {
 
         // Feedback state: format table is mmap-ed from the fd sent by the compositor.
         // Freed after we have populated dmabuf_formats_init from the tranche indices.
-        var fmt_table_map: ?[]align(4096) const u8 = null;
+        var fmt_table_map: ?[]align(std.heap.page_size_min) const u8 = null;
         var fmt_table_len: usize = 0; // number of {u32,u32,u64} = 16-byte entries
         defer if (fmt_table_map) |m| posix.munmap(m);
 
