@@ -5,7 +5,7 @@
     .fingerprint = 0xced309c81c71db4d,
     .dependencies = .{
         .wayland = .{
-            .url = "git+https://git.lilithsemi.com/LilithSemi/wayland.zig#ded90b97f4af32452979b9c3b4fef62f266a1c61",
+            .url = "git+https://git.lilithsemi.com/LilithSemi/wayland.zig#9c4ef244c41c6e92650128bbe1e16111226acf57",
             .hash = "wayland-0.1.0-J5KKz_miBgBRhZ2RKhBj858unXO1XK2FSsGHYqEDR8qY",
         },
         .wayland_protocols = .{
@@ -37,8 +37,8 @@
             .hash = "libseat-0.1.0-q6LEcxXFAQAY0tj0O6xwKJa1gxV8m52yF3z_qbjN2Az5",
         },
         .prism = .{
-            .url = "git+https://git.lilithsemi.com/LilithSemi/prism#a07768160d65f7923784339ab8c21c711f57bb35",
-            .hash = "prism-0.1.0-PSE12Ol5PACZrvvQwk_7Z6teokVIu6S4t3kPQ6_Y3lAi",
+            .url = "git+https://git.lilithsemi.com/LilithSemi/prism#8ee32521534e2ba41b98e2bab608a7df25a10abf",
+            .hash = "prism-0.1.0-PSE12Ox6PACv-72qM-2soyXZmzOdICTnmu0dHaEf4WLA",
         },
         .darwin = .{
             .url = "git+https://git.lilithsemi.com/LilithSemi/darwin.zig#f5f0424ac18a8b65bc64581226ea5968d8c1783c",
