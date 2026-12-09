@@ -7,6 +7,7 @@
 /// commitFrame, renderAvailable, and pump. This task wires the skeleton and
 /// the connection/globals/prism bring-up so the smoke test can connect and exit.
 const std = @import("std");
+const log = std.log.scoped(.lattice_wayland);
 const linux = std.os.linux;
 const posix = std.posix;
 const builtin = @import("builtin");
@@ -1008,13 +1009,13 @@ pub const Wayland = struct {
                 const hdr_fmt_ok = self.supportsFormat(hdr_fourcc, 0);
                 const can_export = self.device.vtable.exportResource != null;
                 win.present_mode = window_mod.chooseHdrMode(has_dmabuf, hdr_fmt_ok, can_export);
-                if (win.present_mode == .dmabuf) {} else {}
+                log.info("present mode {s}: dmabuf global {}, hdr format offered {}, device export {}", .{ @tagName(win.present_mode), has_dmabuf, hdr_fmt_ok, can_export });
             } else {
                 const has_dmabuf = self.zwp_linux_dmabuf_id != 0;
                 const fmt_ok = self.supportsFormat(0x34325241, 0);
                 const can_export = self.device.vtable.exportResource != null;
                 win.present_mode = window_mod.chooseDmabufMode(has_dmabuf, fmt_ok, can_export);
-                if (win.present_mode == .dmabuf) {} else {}
+                log.info("present mode {s}: dmabuf global {}, ARGB8888 linear offered {}, device export {}", .{ @tagName(win.present_mode), has_dmabuf, fmt_ok, can_export });
             }
         }
 
@@ -1214,7 +1215,8 @@ pub const Wayland = struct {
                 // call allocates shm resources, and the following commitFrame presents
                 // normally. This self-heal-next-frame approach avoids sending a new
                 // attach/commit with a destroyed or missing buffer (Fix I3).
-                self.commitFrameDmabuf(win) catch {
+                self.commitFrameDmabuf(win) catch |err| {
+                    log.warn("dmabuf present failed ({s}), using shm for this surface", .{@errorName(err)});
                     self.destroyDmabufState(win);
                     win.present_mode = .shm;
                     // Mark dmabuf permanently failed for this surface: destroyDmabufState

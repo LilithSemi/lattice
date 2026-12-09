@@ -11,6 +11,7 @@
 ///     client.dispatchEvent in a bounded loop (up to MAX_DRAIN per poll
 ///     notification) to drain available messages without blocking.
 const std = @import("std");
+const log = std.log.scoped(.lattice_wayland);
 const posix = std.posix;
 const linux = std.os.linux;
 
@@ -645,6 +646,7 @@ fn handleEvent(
                     if (pc.params_id == ev.object_id) {
                         win.pending_create = null;
                         win.present_mode = .shm;
+                        log.warn("compositor rejected the dmabuf buffer, using shm for this surface", .{});
                         win.dmabuf_failed = true;
                         // Tear down dmabuf state so surfaceRenderTarget reinitializes as shm.
                         w.destroyDmabufState(win);
@@ -659,6 +661,7 @@ fn handleEvent(
             for (w.surfaces.items) |*win| {
                 if (win.present_mode == .dmabuf) {
                     win.present_mode = .shm;
+                    log.warn("compositor rejected the dmabuf buffer, using shm for this surface", .{});
                     win.dmabuf_failed = true;
                     w.destroyDmabufState(win);
                 }
