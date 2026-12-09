@@ -108,6 +108,10 @@ pub const Event = union(enum) {
     /// `Context.seatCapabilities`. This mirrors outputs, where the initial set
     /// comes from `Context.outputs` and later changes come as output_added.
     seat_capabilities: SeatCapabilities,
+    /// The parent compositor applied (true) or dropped (false) the pointer lock
+    /// or confinement requested with `Context.applyPointerConstraint`. A drop
+    /// happens on focus loss. Only the nested wayland backend emits this.
+    pointer_constraint_active: bool,
 };
 
 test "SeatCapabilities defaults to no devices" {

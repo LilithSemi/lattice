@@ -19,6 +19,7 @@ const wlp = @import("wayland_protocol");
 const xdg = @import("xdg_shell");
 const ld = @import("linux_dmabuf");
 const rp = @import("relative_pointer");
+const constraints = @import("pointer_constraints");
 const tv2 = @import("tablet_v2");
 const deco = @import("xdg_decoration");
 
@@ -100,6 +101,8 @@ pub const LogicalEvent = union(enum) {
     wl_touch_motion: struct { id: i32, x: f64, y: f64 },
     /// Input: zwp_relative_pointer_v1.relative_motion - raw pointer delta from the parent.
     wl_relative_motion: struct { dx: f64, dy: f64, dx_unaccel: f64, dy_unaccel: f64 },
+    /// zwp_locked_pointer_v1 or zwp_confined_pointer_v1: the parent applied or dropped the constraint.
+    wl_constraint_state: struct { active: bool },
     /// zwp_tablet_seat_v2.tablet_added: parent advertises a new tablet; new_id is the object id.
     tablet_seat_tablet_added: struct { new_id: u32 },
     /// zwp_tablet_seat_v2.tool_added: parent advertises a new tool; new_id is the object id.
@@ -303,6 +306,16 @@ pub fn classify(
         };
     }
 
+    if (interface == &constraints.ZwpLockedPointerV1.interface) {
+        const op = toOpcode(constraints.ZwpLockedPointerV1.EventOpcode, opcode) orelse return .other;
+        return .{ .wl_constraint_state = .{ .active = op == .locked } };
+    }
+
+    if (interface == &constraints.ZwpConfinedPointerV1.interface) {
+        const op = toOpcode(constraints.ZwpConfinedPointerV1.EventOpcode, opcode) orelse return .other;
+        return .{ .wl_constraint_state = .{ .active = op == .confined } };
+    }
+
     if (interface == &tv2.ZwpTabletSeatV2.interface) {
         const op = toOpcode(tv2.ZwpTabletSeatV2.EventOpcode, opcode) orelse return .other;
         return switch (op) {
@@ -420,6 +433,7 @@ pub fn translate(
         .wl_touch_motion,
         .wl_seat_capabilities,
         .wl_relative_motion,
+        .wl_constraint_state,
         .tablet_seat_tablet_added,
         .tablet_seat_tool_added,
         .tablet_tool_proximity_in,
@@ -848,6 +862,10 @@ fn handleEvent(
             } } });
         },
 
+        .wl_constraint_state => |c| {
+            sink(sink_ctx, .{ .pointer_constraint_active = c.active });
+        },
+
         // Tablet seat events: register new tablet/tool objects in imap so their
         // subsequent events decode correctly.
         .tablet_seat_tablet_added => |t| {
@@ -1219,4 +1237,15 @@ test "classify tablet_tool.down and up" {
 
     const r_up = classify(&tv2.ZwpTabletToolV2.interface, @backingInt(tv2.ZwpTabletToolV2.EventOpcode.up), &.{});
     try std.testing.expect(r_up == .tablet_tool_up);
+}
+
+test "classify pointer constraint events report the active state" {
+    const locked = classify(&constraints.ZwpLockedPointerV1.interface, @backingInt(constraints.ZwpLockedPointerV1.EventOpcode.locked), &.{});
+    try std.testing.expect(locked.wl_constraint_state.active);
+    const unlocked = classify(&constraints.ZwpLockedPointerV1.interface, @backingInt(constraints.ZwpLockedPointerV1.EventOpcode.unlocked), &.{});
+    try std.testing.expect(!unlocked.wl_constraint_state.active);
+    const confined = classify(&constraints.ZwpConfinedPointerV1.interface, @backingInt(constraints.ZwpConfinedPointerV1.EventOpcode.confined), &.{});
+    try std.testing.expect(confined.wl_constraint_state.active);
+    const unconfined = classify(&constraints.ZwpConfinedPointerV1.interface, @backingInt(constraints.ZwpConfinedPointerV1.EventOpcode.unconfined), &.{});
+    try std.testing.expect(!unconfined.wl_constraint_state.active);
 }
