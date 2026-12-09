@@ -9,6 +9,7 @@
 const std = @import("std");
 const linux = std.os.linux;
 const posix = std.posix;
+const builtin = @import("builtin");
 
 const wl = @import("wayland");
 const wlp = @import("wayland_protocol");
@@ -58,6 +59,63 @@ const ButtonPress = struct {
     surface: id_mod.SurfaceId,
     button: u32,
     serial: u32,
+};
+
+const darwin = if (builtin.os.tag.isDarwin()) @import("darwin") else struct {};
+
+pub fn closeFd(io: std.Io, fd: posix.fd_t) void {
+    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    file.close(io);
+}
+
+/// Wakes a thread blocked in poll on `read_fd`. Linux uses one eventfd for both
+/// ends. Darwin uses a non-blocking pipe.
+const Wakeup = struct {
+    read_fd: posix.fd_t,
+    write_fd: posix.fd_t,
+
+    fn init() !Wakeup {
+        switch (builtin.os.tag) {
+            .linux => {
+                const rc = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
+                if (linux.errno(rc) != .SUCCESS) return error.EventfdFailed;
+                const fd: posix.fd_t = @intCast(rc);
+                return .{ .read_fd = fd, .write_fd = fd };
+            },
+            else => {
+                const fds = try darwin.sys.pipe();
+                errdefer for (fds) |fd| darwin.sys.close(fd);
+                for (fds) |fd| {
+                    _ = try darwin.sys.fcntl(fd, darwin.types.F.SETFD, 1);
+                    _ = try darwin.sys.fcntl(fd, darwin.types.F.SETFL, darwin.types.O.NONBLOCK);
+                }
+                return .{ .read_fd = fds[0], .write_fd = fds[1] };
+            },
+        }
+    }
+
+    fn deinit(self: Wakeup, io: std.Io) void {
+        closeFd(io, self.read_fd);
+        if (self.write_fd != self.read_fd) closeFd(io, self.write_fd);
+    }
+
+    fn signal(self: Wakeup) void {
+        switch (builtin.os.tag) {
+            .linux => {
+                const val: u64 = 1;
+                _ = linux.write(self.write_fd, @ptrCast(&val), 8);
+            },
+            else => _ = darwin.sys.write(self.write_fd, &.{1}) catch {},
+        }
+    }
+
+    pub fn drain(self: Wakeup) void {
+        var buf: [64]u8 = undefined;
+        switch (builtin.os.tag) {
+            .linux => _ = posix.read(self.read_fd, buf[0..8]) catch {},
+            else => while ((darwin.sys.read(self.read_fd, &buf) catch 0) > 0) {},
+        }
+    }
 };
 
 pub const Wayland = struct {
@@ -133,7 +191,9 @@ pub const Wayland = struct {
     /// The driver name chosen by createBestDevice or opts.driver (e.g. "nvidia", "software").
     driver_name: []const u8,
     surfaces: std.ArrayList(Window),
-    wakeup_fd: posix.fd_t,
+    wakeup: Wakeup,
+    /// Directory of the Wayland socket, where shm files are made on systems without memfd. Owned.
+    runtime_dir: []const u8,
     next_surface_id: u32,
     /// Streaming output accumulators for hotplug events arriving during pump.
     /// Indexed by wl object id to apply wl_output events before the done burst.
@@ -230,7 +290,7 @@ pub const Wayland = struct {
                         const ft_fd = conn.takeFd() orelse {
                             break :blk null;
                         };
-                        defer _ = linux.close(ft_fd);
+                        defer closeFd(io, ft_fd);
                         // Read the size from the wire body (bytes after the 8-byte header).
                         if (hdr_w1 >> 16 >= 12) {
                             const ft_size = std.mem.readInt(u32, msg_buf2[8..12], .little);
@@ -247,7 +307,7 @@ pub const Wayland = struct {
                         }
                     } else {
                         // Unexpected MissingFd on a different event: drain the fd.
-                        if (conn.takeFd()) |fd| _ = linux.close(fd);
+                        if (conn.takeFd()) |fd| closeFd(io, fd);
                     }
                     break :blk null;
                 }
@@ -374,11 +434,12 @@ pub const Wayland = struct {
         const ctx = try selected.device.createContext();
         errdefer ctx.deinit();
 
-        // 7. Create wakeup eventfd (EFD_CLOEXEC | EFD_NONBLOCK).
-        const wakeup_rc = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
-        if (linux.errno(wakeup_rc) != .SUCCESS) return error.EventfdFailed;
-        const wakeup_fd: posix.fd_t = @intCast(wakeup_rc);
-        errdefer _ = linux.close(wakeup_fd);
+        const runtime_dir = try gpa.dupe(u8, std.fs.path.dirname(socket_path) orelse ".");
+        errdefer gpa.free(runtime_dir);
+
+        // 7. Create the wakeup handle (eventfd on Linux, a pipe elsewhere).
+        const wakeup = try Wakeup.init();
+        errdefer wakeup.deinit(io);
 
         // 8. Heap-allocate the struct so pointers remain stable.
         // 9. Build output_accums list for future hotplug wl_output events.
@@ -411,7 +472,8 @@ pub const Wayland = struct {
             .ctx = ctx,
             .driver_name = selected.driver.name,
             .surfaces = .empty,
-            .wakeup_fd = wakeup_fd,
+            .wakeup = wakeup,
+            .runtime_dir = runtime_dir,
             .next_surface_id = 1,
             .output_accums = output_accums,
         };
@@ -452,7 +514,8 @@ pub const Wayland = struct {
         self.output_name_bufs.deinit(self.gpa);
         self.output_accums.deinit(self.gpa);
         self.keyboard.deinit();
-        _ = linux.close(self.wakeup_fd);
+        self.wakeup.deinit(self.io);
+        self.gpa.free(self.runtime_dir);
         self.ctx.deinit();
         self.device.deinit();
         self.imap.deinit();
@@ -486,7 +549,7 @@ pub const Wayland = struct {
             if (slot.*) |*buf| {
                 const bid = buf.buffer_id;
                 const pid = buf.pool_id;
-                buf.destroy(&self.conn, gpa) catch {};
+                buf.destroy(self.io, &self.conn, gpa) catch {};
                 self.imap.remove(bid);
                 self.imap.remove(pid);
                 slot.* = null;
@@ -655,8 +718,7 @@ pub const Wayland = struct {
 
     fn wakeupVt(ptr: *anyopaque) void {
         const self = cast(ptr);
-        const val: u64 = 1;
-        _ = linux.write(self.wakeup_fd, @ptrCast(&val), 8);
+        self.wakeup.signal();
     }
 
     fn enumerateOutputs(ptr: *anyopaque) []const output_mod.Output {
@@ -1011,7 +1073,7 @@ pub const Wayland = struct {
                     // Destroy old ShmBuffers if any.
                     for (&win.buffers) |*slot| {
                         if (slot.*) |*buf| {
-                            buf.destroy(&self.conn, gpa) catch {};
+                            buf.destroy(self.io, &self.conn, gpa) catch {};
                             slot.* = null;
                         }
                     }
@@ -1042,6 +1104,8 @@ pub const Wayland = struct {
                             const hbpp = pfmt.bytesPerPixel();
                             const hfourcc = format_map.prismToFourcc(pfmt).?;
                             break :blk try window_mod.ShmBuffer.createWithFormat(
+                                self.io,
+                                self.runtime_dir,
                                 &self.conn,
                                 self.shm_id,
                                 &self.imap,
@@ -1052,6 +1116,8 @@ pub const Wayland = struct {
                                 width * hbpp,
                             );
                         } else try window_mod.ShmBuffer.create(
+                            self.io,
+                            self.runtime_dir,
                             &self.conn,
                             self.shm_id,
                             &self.imap,

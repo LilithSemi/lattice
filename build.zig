@@ -8,13 +8,14 @@ pub fn build(b: *std.Build) void {
     const gpu_drivers = b.option([]const []const u8, "gpu-drivers", "GPU driver to enable; repeat to select multiple drivers. Defaults to Prism's choice.");
 
     const on_linux = target.result.os.tag == .linux;
+    const wayland_os = on_linux or target.result.os.tag.isDarwin();
     const known_client = [_][]const u8{ "wayland", "x11", "kms", "headless" };
     const known_compositor = [_][]const u8{"wayland"};
     const client_opt = b.option([]const []const u8, "client-backends", "Client backend to compile in; repeat to select multiple backends. Defaults to all that apply to the target.");
     const compositor_opt = b.option([]const []const u8, "compositor-backends", "Compositor backend to compile in; repeat to select multiple backends. Defaults to all that apply to the target.");
     const client_set = parseBackendList(b, client_opt, &known_client, "client-backends");
     const compositor_set = parseBackendList(b, compositor_opt, &known_compositor, "compositor-backends");
-    const client_wayland = client_set.contains("wayland") and on_linux;
+    const client_wayland = client_set.contains("wayland") and wayland_os;
     const client_x11 = client_set.contains("x11") and on_linux;
     const client_kms = client_set.contains("kms") and on_linux;
     const client_headless = client_set.contains("headless");
@@ -102,6 +103,9 @@ pub fn build(b: *std.Build) void {
         root_module.addImport("fractional_scale", wl.fractional_scale);
     }
     root_module.addImport("prism", prism_dep.module("prism"));
+    if (target.result.os.tag.isDarwin()) {
+        root_module.addImport("darwin", b.dependency("darwin", .{ .target = target, .optimize = optimize }).module("darwin"));
+    }
     root_module.addImport("xkbcommon", xkbcommon_module);
     if (x11_modules) |modules| {
         root_module.addImport("x11", modules.x11);

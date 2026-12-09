@@ -752,7 +752,7 @@ fn handleEvent(
             // fallback keeps the keys working. A bad fd or a bad string keeps the
             // current map: the wire is untrusted and a poisoned keymap must not
             // kill the keys that already work.
-            defer _ = linux.close(km.fd);
+            defer wayland_mod.closeFd(w.io, km.fd);
             if (km.format != 1) {
                 w.keyboard.setKeymapFromString(keyboard_mod.minimal_keymap) catch {};
                 return;
@@ -946,7 +946,7 @@ pub fn pumpOnce(
     sink_ctx: *anyopaque,
 ) !void {
     const wl_fd = w.conn.stream.socket.handle;
-    const wake_fd = w.wakeup_fd;
+    const wake_fd = w.wakeup.read_fd;
 
     var fds = [2]posix.pollfd{
         .{ .fd = wl_fd, .events = posix.POLL.IN, .revents = 0 },
@@ -959,11 +959,7 @@ pub fn pumpOnce(
         else => return err,
     };
 
-    // Drain wakeup eventfd if signaled.
-    if (fds[1].revents & posix.POLL.IN != 0) {
-        var drain_buf: [8]u8 = undefined;
-        _ = posix.read(wake_fd, &drain_buf) catch {};
-    }
+    if (fds[1].revents & posix.POLL.IN != 0) w.wakeup.drain();
 
     // Drain wayland events if the fd is readable.
     if (fds[0].revents & posix.POLL.IN != 0) {

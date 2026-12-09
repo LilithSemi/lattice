@@ -13,12 +13,11 @@
 //! wayland_protocol.zig WlShm.createPool: `_ = fd;`), so we must call
 //! `sendFd` ourselves instead of `conn.sendMessage`.
 //!
-//! NOTE: `std.posix.memfd_create` is used for the anonymous fd. `std.posix.close`
-//! and ftruncate are done via `std.os.linux` syscalls (std.posix.close was
-//! removed in 0.16).
+//! The anonymous fd comes from `sys.createShmFd`: a memfd on Linux and an
+//! unlinked temporary file elsewhere.
 
 const std = @import("std");
-const linux = std.os.linux;
+const builtin = @import("builtin");
 const posix = std.posix;
 
 const wl = @import("wayland");
@@ -140,6 +139,8 @@ pub const ShmBuffer = struct {
     /// `gpa`    - allocator for the wire writer scratch buffers.
     /// `width`, `height` - frame dimensions in pixels.
     pub fn create(
+        io: std.Io,
+        runtime_dir: []const u8,
         conn: *client.Connection,
         shm_id: u32,
         imap: *client.InterfaceMap,
@@ -148,6 +149,8 @@ pub const ShmBuffer = struct {
         height: u32,
     ) !ShmBuffer {
         return createWithFormat(
+            io,
+            runtime_dir,
             conn,
             shm_id,
             imap,
@@ -164,6 +167,8 @@ pub const ShmBuffer = struct {
     /// carries the raw DRM fourcc 0x48344241 (wl_shm sends non-ARGB/XRGB
     /// formats as their fourcc). The caller CPU-fills fp16 pixels into `data`.
     pub fn createHdr(
+        io: std.Io,
+        runtime_dir: []const u8,
         conn: *client.Connection,
         shm_id: u32,
         imap: *client.InterfaceMap,
@@ -172,6 +177,8 @@ pub const ShmBuffer = struct {
         height: u32,
     ) !ShmBuffer {
         return createWithFormat(
+            io,
+            runtime_dir,
             conn,
             shm_id,
             imap,
@@ -187,6 +194,8 @@ pub const ShmBuffer = struct {
     /// (fourcc) and `stride`. The pool memfd is sized to stride*height. This is
     /// the shared implementation behind `create` (SDR) and `createHdr` (fp16).
     pub fn createWithFormat(
+        io: std.Io,
+        runtime_dir: []const u8,
         conn: *client.Connection,
         shm_id: u32,
         imap: *client.InterfaceMap,
@@ -198,14 +207,11 @@ pub const ShmBuffer = struct {
     ) !ShmBuffer {
         const size = @as(usize, stride) * @as(usize, height);
 
-        // 1. Create an anonymous in-memory file.
-        const fd = try posix.memfd_create("lattice-shm", 0);
-        errdefer closeFd(fd);
+        // 1. Create an anonymous in-memory file of the pool size.
+        const fd = try createPoolFd(io, runtime_dir, size);
+        errdefer closeFd(io, fd);
 
-        // 2. Set its size.
-        try ftruncate(fd, @intCast(size));
-
-        // 3. Map it read-write into our address space.
+        // 2. Map it read-write into our address space.
         const data = try posix.mmap(
             null,
             size,
@@ -272,7 +278,7 @@ pub const ShmBuffer = struct {
     }
 
     /// Destroy the wl_buffer and wl_shm_pool, unmap and close the fd.
-    pub fn destroy(self: *ShmBuffer, conn: *client.Connection, gpa: std.mem.Allocator) !void {
+    pub fn destroy(self: *ShmBuffer, io: std.Io, conn: *client.Connection, gpa: std.mem.Allocator) !void {
         var w = &conn.wire_writer;
 
         // Destroy the wl_buffer first.
@@ -284,22 +290,39 @@ pub const ShmBuffer = struct {
         try conn.sendMessage(w.finish());
 
         posix.munmap(self.data);
-        closeFd(self.fd);
+        closeFd(io, self.fd);
         self.* = undefined;
     }
 };
 
-// --------------------------------------------------------------------------
-// Syscall helpers (std.posix.close / ftruncate removed in 0.16)
-// --------------------------------------------------------------------------
-
-fn closeFd(fd: posix.fd_t) void {
-    _ = linux.close(fd);
+fn closeFd(io: std.Io, fd: posix.fd_t) void {
+    const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    file.close(io);
 }
 
-fn ftruncate(fd: posix.fd_t, length: i64) !void {
-    const rc = linux.ftruncate(fd, length);
-    if (linux.errno(rc) != .SUCCESS) return error.TruncateFailed;
+/// Create an anonymous file of `size` bytes. Linux uses a memfd. Other systems
+/// use a file in `runtime_dir` that is unlinked right after it is created.
+fn createPoolFd(io: std.Io, runtime_dir: []const u8, size: usize) !posix.fd_t {
+    switch (builtin.os.tag) {
+        .linux => {
+            const fd = try posix.memfd_create("lattice-shm", 0);
+            errdefer closeFd(io, fd);
+            const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+            try file.setLength(io, size);
+            return fd;
+        },
+        else => {
+            var rnd: [8]u8 = undefined;
+            io.random(&rnd);
+            var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+            const path = try std.fmt.bufPrint(&path_buf, "{s}/lattice-shm-{x}", .{ runtime_dir, rnd });
+            const file = try std.Io.Dir.createFileAbsolute(io, path, .{ .read = true, .exclusive = true });
+            errdefer file.close(io);
+            std.Io.Dir.deleteFileAbsolute(io, path) catch {};
+            try file.setLength(io, size);
+            return file.handle;
+        },
+    }
 }
 
 // --------------------------------------------------------------------------

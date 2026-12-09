@@ -5,8 +5,8 @@
     .fingerprint = 0xced309c81c71db4d,
     .dependencies = .{
         .wayland = .{
-            .url = "git+https://git.lilithsemi.com/LilithSemi/wayland.zig#372fc60aaf2c4e8b833a307c8993a61687a7b870",
-            .hash = "wayland-0.1.0-J5KKzzOhBgD0IcX3ZyRDIqNS5wedY6WKyXP0tyDtIM4L",
+            .url = "git+https://git.lilithsemi.com/LilithSemi/wayland.zig#ded90b97f4af32452979b9c3b4fef62f266a1c61",
+            .hash = "wayland-0.1.0-J5KKz_miBgBRhZ2RKhBj858unXO1XK2FSsGHYqEDR8qY",
         },
         .wayland_protocols = .{
             .url = "https://gitlab.com/freedesktop-sdk/mirrors/freedesktop/wayland/wayland-protocols/-/archive/1.49/wayland-protocols-1.49.tar.gz",
@@ -39,6 +39,10 @@
         .prism = .{
             .url = "git+https://git.lilithsemi.com/LilithSemi/prism#a08acd59f9c3e31969942fa6d617d69db4312a44",
             .hash = "prism-0.1.0-PSE12EL1OwDKZ-4_gWmGlFwdG4EET44tdNYgvMGiTBQ2",
+        },
+        .darwin = .{
+            .url = "git+https://git.lilithsemi.com/LilithSemi/darwin.zig#f5f0424ac18a8b65bc64581226ea5968d8c1783c",
+            .hash = "darwin-0.1.0-HUb5hhEuAwDQS_1C6iBQ8YZpqQeh-UtWt3Fpja1KYqcV",
         },
     },
     .paths = .{ "build.zig", "build.zig.zon", "lib" },
