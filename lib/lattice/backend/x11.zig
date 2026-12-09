@@ -455,6 +455,13 @@ pub const X11 = struct {
 
     fn applyPointerConstraint(_: *anyopaque, _: backend_mod.PointerConstraintReq) void {}
 
+    fn setCursorVisible(ptr: *anyopaque, sid: id.SurfaceId, visible: bool) void {
+        const self = cast(ptr);
+        const window = self.findWindow(sid) catch return;
+        self.hide_host_cursor = !visible;
+        self.syncCursor(window);
+    }
+
     fn deinitVt(ptr: *anyopaque) void {
         const self = cast(ptr);
         if (self.window) |window| destroySurface(self, window.id);
@@ -481,6 +488,7 @@ pub const X11 = struct {
         .fd = fd,
         .renderDevice = renderDevice,
         .applyPointerConstraint = applyPointerConstraint,
+        .setCursorVisible = setCursorVisible,
         .deinit = deinitVt,
     };
 };

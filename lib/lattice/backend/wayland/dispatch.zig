@@ -711,6 +711,7 @@ fn handleEvent(
             for (w.surfaces.items) |*win| {
                 if (win.wl_surface_id == e2.surface_obj) {
                     w.focus_surface = win.id;
+                    w.pointer_enter_serial = e2.serial;
                     if (w.hide_host_cursor) {
                         try wlp.WlPointer.setCursor(wire, gpa, ev.object_id, e2.serial, null, 0, 0);
                         try w.conn.sendMessage(wire.finish());

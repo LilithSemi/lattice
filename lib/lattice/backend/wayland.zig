@@ -141,6 +141,8 @@ pub const Wayland = struct {
     pointer_id: u32 = 0,
     /// The application draws its own cursor over surfaces on this connection.
     hide_host_cursor: bool = false,
+    /// Serial of the latest wl_pointer.enter, which wl_pointer.set_cursor needs.
+    pointer_enter_serial: u32 = 0,
     /// 0 if wl_seat was not bound or keyboard capability absent.
     keyboard_id: u32 = 0,
     /// Touch object id (deferred to Task 8; always 0 for now).
@@ -1614,6 +1616,18 @@ pub const Wayland = struct {
         }
     }
 
+    /// The parent shows its own cursor again on the next pointer enter. The
+    /// protocol has no request to restore a cursor without a cursor surface.
+    fn setCursorVisible(ptr: *anyopaque, sid: id_mod.SurfaceId, visible: bool) void {
+        const self = cast(ptr);
+        self.hide_host_cursor = !visible;
+        if (visible or self.pointer_id == 0 or self.pointer_enter_serial == 0) return;
+        if (self.focus_surface != sid) return;
+        const wire = &self.conn.wire_writer;
+        wlp.WlPointer.setCursor(wire, self.gpa, self.pointer_id, self.pointer_enter_serial, null, 0, 0) catch return;
+        self.conn.sendMessage(wire.finish()) catch return;
+    }
+
     const vtable = lattice_backend.VTable{
         .capabilities = capabilities,
         .seatCapabilities = seatCapabilities,
@@ -1629,6 +1643,7 @@ pub const Wayland = struct {
         .pump = pump,
         .renderDevice = renderDeviceVt,
         .applyPointerConstraint = applyPointerConstraint,
+        .setCursorVisible = setCursorVisible,
         .windowCommand = windowCommand,
     };
 };

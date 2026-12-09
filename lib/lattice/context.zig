@@ -162,6 +162,12 @@ pub const Context = struct {
         self.backend.applyPointerConstraint(req);
     }
 
+    /// Show or hide the host cursor over a surface. Pair a hidden cursor with a
+    /// pointer lock for relative-motion input.
+    pub fn setCursorVisible(self: *Context, s: id.SurfaceId, visible: bool) void {
+        self.backend.setCursorVisible(s, visible);
+    }
+
     pub fn setTextInput(self: *Context, s: id.SurfaceId, state: ?text_input.State) !void {
         try self.backend.setTextInput(s, state);
     }
