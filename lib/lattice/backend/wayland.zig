@@ -1016,6 +1016,11 @@ pub const Wayland = struct {
                 const can_export = self.device.vtable.exportResource != null;
                 win.present_mode = window_mod.chooseDmabufMode(has_dmabuf, fmt_ok, can_export);
                 log.info("present mode {s}: dmabuf global {}, ARGB8888 linear offered {}, device export {}", .{ @tagName(win.present_mode), has_dmabuf, fmt_ok, can_export });
+                for (self.dmabuf_formats.items) |offered| {
+                    if (offered.fourcc == 0x34325241 or offered.fourcc == 0x34325258) {
+                        log.info("dmabuf offered fourcc 0x{x} modifier 0x{x}", .{ offered.fourcc, offered.modifier });
+                    }
+                }
             }
         }
 
