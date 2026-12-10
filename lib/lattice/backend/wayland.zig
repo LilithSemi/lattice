@@ -274,49 +274,7 @@ pub const Wayland = struct {
         var args2: [16]wl.Argument = undefined;
         var done2 = false;
         while (!done2) {
-            // Use dispatchEvent for normal events. For ZwpLinuxDmabufFeedbackV1.format_table
-            // the signature is "hu" (fd + uint). dispatchEvent passes null for conn to
-            // demarshal, causing MissingFd. We detect that, take the fd from conn.recv_fds
-            // (already queued by recvBytes/collectFds), and parse the size from msg_buf2.
-            const ev_or_err = client.dispatchEvent(&conn, &imap, &msg_buf2, &args2);
-            const maybe_ev: ?client.DecodedEvent = ev_or_err catch |err| blk: {
-                if (err == error.MissingFd) {
-                    // format_table event: fd arrived OOB, size is in the wire body.
-                    // Wire layout: header(8) + size(u32=4) = 12 bytes total.
-                    // The Reader pos is after the header; read the u32 directly from msg_buf2.
-                    const ft_opcode = @backingInt(ld.ZwpLinuxDmabufFeedbackV1.EventOpcode.format_table);
-                    const hdr_obj = std.mem.readInt(u32, msg_buf2[0..4], .little);
-                    const hdr_w1 = std.mem.readInt(u32, msg_buf2[4..8], .little);
-                    const hdr_op: u16 = @truncate(hdr_w1 & 0xffff);
-                    if (hdr_obj == feedback_id and hdr_op == ft_opcode) {
-                        // Read the format table fd (queued by collectFds during recvBytes).
-                        const ft_fd = conn.takeFd() orelse {
-                            break :blk null;
-                        };
-                        defer closeFd(io, ft_fd);
-                        // Read the size from the wire body (bytes after the 8-byte header).
-                        if (hdr_w1 >> 16 >= 12) {
-                            const ft_size = std.mem.readInt(u32, msg_buf2[8..12], .little);
-                            if (ft_size > 0 and ft_table_map_ref: {
-                                const mapped = posix.mmap(null, ft_size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, ft_fd, 0) catch {
-                                    break :ft_table_map_ref false;
-                                };
-                                // Release previous map if any (shouldn't happen, but be safe).
-                                if (fmt_table_map) |old| posix.munmap(old);
-                                fmt_table_map = mapped;
-                                fmt_table_len = ft_size / 16; // each entry is 16 bytes
-                                break :ft_table_map_ref true;
-                            } == false) {}
-                        }
-                    } else {
-                        // Unexpected MissingFd on a different event: drain the fd.
-                        if (conn.takeFd()) |fd| closeFd(io, fd);
-                    }
-                    break :blk null;
-                }
-                return err;
-            };
-            const ev = maybe_ev orelse continue;
+            const ev = try client.dispatchEvent(&conn, &imap, &msg_buf2, &args2) orelse continue;
             if (ev.interface == &wlp.WlCallback.interface and ev.object_id == cb2_id) {
                 if (ev.opcode == @backingInt(wlp.WlCallback.EventOpcode.done)) {
                     imap.remove(cb2_id);
@@ -363,11 +321,25 @@ pub const Wayland = struct {
                 continue;
             }
             // Handle zwp_linux_dmabuf_feedback_v1 events (v4+ compositors).
-            // format_table is handled above (MissingFd path). Here we handle the rest:
+            //   format_table (opcode 1): the fd of the table and its size.
+            //   Then these:
             //   tranche_formats (opcode 5): wl_array of u16 indices into the format table.
             //   done (opcode 0): feedback sequence complete; clean up feedback object.
             //   Other events (main_device, tranche_target_device, tranche_done, tranche_flags): ignored.
             if (ev.interface == &ld.ZwpLinuxDmabufFeedbackV1.interface and ev.object_id == feedback_id) {
+                if (ev.opcode == @backingInt(ld.ZwpLinuxDmabufFeedbackV1.EventOpcode.format_table)) {
+                    // args = [fd(h), size(u)]. Each table entry is 16 bytes.
+                    const ft_fd = ev.args[0].fd;
+                    defer closeFd(io, ft_fd);
+                    const ft_size = ev.args[1].uint;
+                    if (ft_size > 0) {
+                        const mapped = posix.mmap(null, ft_size, .{ .READ = true }, .{ .TYPE = .PRIVATE }, ft_fd, 0) catch continue;
+                        if (fmt_table_map) |old| posix.munmap(old);
+                        fmt_table_map = mapped;
+                        fmt_table_len = ft_size / 16;
+                    }
+                    continue;
+                }
                 if (ev.opcode == @backingInt(ld.ZwpLinuxDmabufFeedbackV1.EventOpcode.tranche_formats)) {
                     // ev.args[0] = array of bytes (u16 indices, little-endian)
                     const indices_bytes = ev.args[0].array orelse continue;
@@ -395,6 +367,7 @@ pub const Wayland = struct {
                 continue;
             }
         }
+        log.info("dmabuf formats collected: {d}, format table entries: {d}", .{ dmabuf_formats_init.items.len, fmt_table_len });
         // If feedback_id is still set (e.g. done event arrived after sync done in same roundtrip),
         // clean up. In practice the done event should always arrive before the sync.
         if (feedback_id != 0) {
