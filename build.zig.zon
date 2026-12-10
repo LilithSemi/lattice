@@ -37,8 +37,8 @@
             .hash = "libseat-0.1.0-q6LEcxXFAQAY0tj0O6xwKJa1gxV8m52yF3z_qbjN2Az5",
         },
         .prism = .{
-            .url = "git+https://git.lilithsemi.com/LilithSemi/prism#6b5994d32eb94041685b27f642ab59df8d477dbb",
-            .hash = "prism-0.1.0-PSE12LnQPAAXUYA2oV-CyOCG6PXKmCcrnppw_1A1TZky",
+            .url = "git+https://git.lilithsemi.com/LilithSemi/prism#8d57d81653fc32d0d0af4f37d5c4284d056c6d5b",
+            .hash = "prism-0.1.0-PSE12E37PQDu60r_cJOG2-1yc6Qvn5PqFDHhS05D6SxF",
         },
         .darwin = .{
             .url = "git+https://git.lilithsemi.com/LilithSemi/darwin.zig#f5f0424ac18a8b65bc64581226ea5968d8c1783c",
