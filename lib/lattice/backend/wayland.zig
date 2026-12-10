@@ -1271,6 +1271,10 @@ pub const Wayland = struct {
 
         const slot = &win.dmabuf_wl[cur].?;
 
+        // A driver may export a copy of the render target. The export call
+        // refreshes that copy and returns the same cached fd.
+        _ = try self.device.exportResource(target);
+
         // Attach + damage + frame callback + commit.
         try wlp.WlSurface.attach(w, gpa, win.wl_surface_id, slot.buffer_id, 0, 0);
         try self.conn.sendMessage(w.finish());
