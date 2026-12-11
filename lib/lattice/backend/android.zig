@@ -332,6 +332,12 @@ pub const Android = struct {
         self.gpa.destroy(self);
     }
 
+    fn surfaceScaleVtable(ptr: *anyopaque, surface_id: id.SurfaceId) f32 {
+        const self: *Android = @ptrCast(@alignCast(ptr));
+        const entry = self.find(surface_id) orelse return 1;
+        return entry.density;
+    }
+
     const vtable = backend_mod.VTable{
         .createSurface = createSurfaceVtable,
         .destroySurface = destroySurfaceVtable,
@@ -347,6 +353,7 @@ pub const Android = struct {
         .renderDevice = renderDevice,
         .applyPointerConstraint = applyPointerConstraint,
         .setTextInput = setTextInputVtable,
+        .surfaceScale = surfaceScaleVtable,
         .deinit = deinitVtable,
     };
 };

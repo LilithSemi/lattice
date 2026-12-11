@@ -168,6 +168,12 @@ pub const Context = struct {
         self.backend.setCursorVisible(s, visible);
     }
 
+    /// Pixels per logical unit for a surface. A `scale_changed` event reports
+    /// each change. The first frame can come before the parent sends a scale.
+    pub fn surfaceScale(self: *Context, s: id.SurfaceId) f32 {
+        return self.backend.surfaceScale(s);
+    }
+
     pub fn setTextInput(self: *Context, s: id.SurfaceId, state: ?text_input.State) !void {
         try self.backend.setTextInput(s, state);
     }

@@ -10,6 +10,7 @@ const id_mod = @import("../../id.zig");
 const surface_mod = @import("../../surface.zig");
 const window_chrome = @import("../../window_chrome.zig");
 const shmbuffer_mod = @import("shmbuffer.zig");
+const scale_mod = @import("scale.zig");
 
 pub const shmbuffer = shmbuffer_mod;
 pub const ShmBuffer = shmbuffer_mod.ShmBuffer;
@@ -77,7 +78,41 @@ pub const Window = struct {
     /// the surface has no color-management surface. Must be destroyed on
     /// teardown so the client + compositor per-surface color state is freed.
     cm_surface_id: u32 = 0,
+    /// Pixels per logical unit in 120ths. Stays at 1.0 unless `desc.hidpi` is set.
+    scale120: u32 = scale_mod.one,
+    /// The scale the current buffers were allocated for.
+    alloc_scale120: u32 = scale_mod.one,
+    /// wp_viewport and wp_fractional_scale_v1 object ids, or 0.
+    viewport_id: u32 = 0,
+    fractional_id: u32 = 0,
+    /// The parent sent wl_surface.preferred_buffer_scale, so commits must
+    /// declare the buffer scale.
+    uses_buffer_scale: bool = false,
+
+    pub fn pixelWidth(self: Window) u32 {
+        return scale_mod.toPixels(self.width, self.scale120);
+    }
+
+    pub fn pixelHeight(self: Window) u32 {
+        return scale_mod.toPixels(self.height, self.scale120);
+    }
 };
+
+test "Window pixel size follows the scale" {
+    var win = Window{
+        .id = SurfaceId.from(1),
+        .wl_surface_id = 1,
+        .xdg_surface_id = 2,
+        .xdg_toplevel_id = 3,
+        .width = 1512,
+        .height = 982,
+        .desc = .{ .color = .{ .format = .xrgb8888 } },
+    };
+    try std.testing.expectEqual(@as(u32, 1512), win.pixelWidth());
+    win.scale120 = 240;
+    try std.testing.expectEqual(@as(u32, 3024), win.pixelWidth());
+    try std.testing.expectEqual(@as(u32, 1964), win.pixelHeight());
+}
 
 /// Return the index (0 or 1) of the first non-busy ShmBuffer slot, or null
 /// if both are busy or unallocated.

@@ -19,6 +19,11 @@ pub const SurfaceDesc = struct {
     width: u32 = 0,
     height: u32 = 0,
     color: color.ColorConfig,
+    /// Render at the native pixel density. `width` and `height` here stay in
+    /// logical units, but configured sizes, the render target, and input
+    /// positions are in pixels. Read the factor with `Context.surfaceScale`.
+    /// Only the nested wayland backend uses this.
+    hidpi: bool = false,
 };
 
 pub const Surface = struct {

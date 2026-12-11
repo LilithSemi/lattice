@@ -18,6 +18,8 @@ const rp = @import("relative_pointer");
 const pc = @import("pointer_constraints");
 const tv2 = @import("tablet_v2");
 const deco = @import("xdg_decoration");
+const vp = @import("viewporter");
+const fs = @import("fractional_scale");
 
 const client = wl.client;
 const Argument = wl.Argument;
@@ -114,6 +116,10 @@ pub const BoundIds = struct {
     tablet_manager_id: u32 = 0,
     /// 0 if the compositor did not advertise zxdg_decoration_manager_v1.
     decoration_manager_id: u32 = 0,
+    /// 0 if the compositor did not advertise wp_viewporter.
+    viewporter_id: u32 = 0,
+    /// 0 if the compositor did not advertise wp_fractional_scale_manager_v1.
+    fractional_scale_manager_id: u32 = 0,
 };
 
 /// Find a global by interface name, or null.
@@ -144,6 +150,8 @@ pub fn bindStandards(
     var pointer_constraints_id: u32 = 0;
     var tablet_manager_id: u32 = 0;
     var decoration_manager_id: u32 = 0;
+    var viewporter_id: u32 = 0;
+    var fractional_scale_manager_id: u32 = 0;
     var output_ids: std.ArrayList(u32) = .empty;
     errdefer output_ids.deinit(gpa);
 
@@ -204,6 +212,16 @@ pub fn bindStandards(
             const oid = try client.bindGlobal(conn, registry_id, g.name, "zxdg_decoration_manager_v1", ver);
             try imap.set(oid, &deco.ZxdgDecorationManagerV1.interface);
             decoration_manager_id = oid;
+        } else if (std.mem.eql(u8, g.interface, "wp_viewporter")) {
+            const ver = @min(g.version, vp.WpViewporter.version);
+            const oid = try client.bindGlobal(conn, registry_id, g.name, "wp_viewporter", ver);
+            try imap.set(oid, &vp.WpViewporter.interface);
+            viewporter_id = oid;
+        } else if (std.mem.eql(u8, g.interface, "wp_fractional_scale_manager_v1")) {
+            const ver = @min(g.version, fs.WpFractionalScaleManagerV1.version);
+            const oid = try client.bindGlobal(conn, registry_id, g.name, "wp_fractional_scale_manager_v1", ver);
+            try imap.set(oid, &fs.WpFractionalScaleManagerV1.interface);
+            fractional_scale_manager_id = oid;
         }
     }
 
@@ -224,6 +242,8 @@ pub fn bindStandards(
         .pointer_constraints_id = pointer_constraints_id,
         .tablet_manager_id = tablet_manager_id,
         .decoration_manager_id = decoration_manager_id,
+        .viewporter_id = viewporter_id,
+        .fractional_scale_manager_id = fractional_scale_manager_id,
     };
 }
 

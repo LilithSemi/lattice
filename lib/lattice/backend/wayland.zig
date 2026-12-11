@@ -24,6 +24,8 @@ const tv2 = @import("tablet_v2");
 const deco = @import("xdg_decoration");
 
 const client = wl.client;
+const vp = @import("viewporter");
+const fs = @import("fractional_scale");
 
 const lattice_backend = @import("../backend.zig");
 const event_mod = @import("../event.zig");
@@ -36,6 +38,7 @@ const window_chrome = @import("../window_chrome.zig");
 const globals_mod = @import("wayland/globals.zig");
 const keyboard_mod = @import("../keyboard.zig");
 const outputs_mod = @import("wayland/outputs.zig");
+const scale_mod = @import("wayland/scale.zig");
 const window_mod = @import("wayland/window.zig");
 const dispatch_mod = @import("wayland/dispatch.zig");
 const wl_input_mod = @import("wayland/input.zig");
@@ -130,6 +133,10 @@ pub const Wayland = struct {
     xdg_wm_base_id: u32,
     /// 0 if the compositor did not advertise zxdg_decoration_manager_v1.
     decoration_manager_id: u32,
+    /// 0 if the compositor did not advertise wp_viewporter.
+    viewporter_id: u32 = 0,
+    /// 0 if the compositor did not advertise wp_fractional_scale_manager_v1.
+    fractional_scale_manager_id: u32 = 0,
     /// 0 if the compositor did not advertise zwp_linux_dmabuf_v1.
     zwp_linux_dmabuf_id: u32,
     /// 0 if the compositor did not advertise wp_color_manager_v1.
@@ -439,6 +446,8 @@ pub const Wayland = struct {
             .shm_id = bound.shm_id,
             .xdg_wm_base_id = bound.xdg_wm_base_id,
             .decoration_manager_id = bound.decoration_manager_id,
+            .viewporter_id = bound.viewporter_id,
+            .fractional_scale_manager_id = bound.fractional_scale_manager_id,
             .zwp_linux_dmabuf_id = bound.zwp_linux_dmabuf_id,
             .wp_color_manager_id = bound.wp_color_manager_id,
             .dmabuf_formats = dmabuf_formats_init,
@@ -551,6 +560,18 @@ pub const Wayland = struct {
                 self.device.destroyResource(t);
                 slot.* = null;
             }
+        }
+
+        // Both scale objects must be destroyed before their wl_surface.
+        if (win.fractional_id != 0) {
+            fs.WpFractionalScaleV1.destroy(w, gpa, win.fractional_id) catch {};
+            self.conn.sendMessage(w.finish()) catch {};
+            self.imap.remove(win.fractional_id);
+        }
+        if (win.viewport_id != 0) {
+            vp.WpViewport.destroy(w, gpa, win.viewport_id) catch {};
+            self.conn.sendMessage(w.finish()) catch {};
+            self.imap.remove(win.viewport_id);
         }
 
         // The decoration object must be destroyed before its xdg_toplevel.
@@ -762,6 +783,22 @@ pub const Wayland = struct {
             try self.conn.sendMessage(w.finish());
         }
 
+        // A fractional scale needs a viewport to map the buffer back to the
+        // logical size. Without both, wl_surface.preferred_buffer_scale applies.
+        var viewport_id: u32 = 0;
+        var fractional_id: u32 = 0;
+        if (desc.hidpi and self.viewporter_id != 0 and self.fractional_scale_manager_id != 0) {
+            viewport_id = self.conn.objects.allocId();
+            try vp.WpViewporter.getViewport(w, gpa, self.viewporter_id, viewport_id, wl_surface_id);
+            try self.conn.sendMessage(w.finish());
+            try self.imap.set(viewport_id, &vp.WpViewport.interface);
+
+            fractional_id = self.conn.objects.allocId();
+            try fs.WpFractionalScaleManagerV1.getFractionalScale(w, gpa, self.fractional_scale_manager_id, fractional_id, wl_surface_id);
+            try self.conn.sendMessage(w.finish());
+            try self.imap.set(fractional_id, &fs.WpFractionalScaleV1.interface);
+        }
+
         // wl_surface.commit (initial commit with no buffer triggers the first configure)
         try wlp.WlSurface.commit(w, gpa, wl_surface_id);
         try self.conn.sendMessage(w.finish());
@@ -798,6 +835,8 @@ pub const Wayland = struct {
             .height = desc.height,
             .desc = desc,
             .cm_surface_id = cm_surface_id,
+            .viewport_id = viewport_id,
+            .fractional_id = fractional_id,
         };
         try self.surfaces.append(gpa, win);
 
@@ -862,8 +901,8 @@ pub const Wayland = struct {
                     target.xdg_toplevel_id,
                     self.seat_id,
                     press.serial,
-                    position.x,
-                    position.y,
+                    scale_mod.toLogical(position.x, target.scale120),
+                    scale_mod.toLogical(position.y, target.scale120),
                 );
             },
             .set_min_size => |size| try xdg.XdgToplevel.setMinSize(
@@ -955,8 +994,8 @@ pub const Wayland = struct {
         }
         const win = win_ptr orelse return error.SurfaceNotFound;
 
-        const width = win.width;
-        const height = win.height;
+        const width = win.pixelWidth();
+        const height = win.pixelHeight();
 
         // MODE SELECTION: on first use (nothing allocated yet), decide whether to
         // use dmabuf or shm. We check:
@@ -1027,6 +1066,7 @@ pub const Wayland = struct {
                 // Record the alloc size.
                 win.alloc_width = width;
                 win.alloc_height = height;
+                win.alloc_scale120 = win.scale120;
 
                 // Pick the free slot (null slot = target exists but no wl_buffer yet,
                 // still renderable; prefer slot with no cached wl_buffer first).
@@ -1112,6 +1152,7 @@ pub const Wayland = struct {
                 // Record the size we allocated at.
                 win.alloc_width = width;
                 win.alloc_height = height;
+                win.alloc_scale120 = win.scale120;
 
                 return surface_mod.RenderTarget{
                     // Wayland is heap-allocated so &self.ctx is stable.
@@ -1276,6 +1317,7 @@ pub const Wayland = struct {
         _ = try self.device.exportResource(target);
 
         // Attach + damage + frame callback + commit.
+        try self.sendSurfaceScale(win);
         try wlp.WlSurface.attach(w, gpa, win.wl_surface_id, slot.buffer_id, 0, 0);
         try self.conn.sendMessage(w.finish());
 
@@ -1294,6 +1336,18 @@ pub const Wayland = struct {
         try self.conn.sendMessage(w.finish());
 
         slot.busy = true;
+    }
+
+    /// Tell the parent how the next buffer maps to the logical surface size.
+    /// The state takes effect with the next wl_surface.commit.
+    fn sendSurfaceScale(self: *Wayland, win: *const Window) !void {
+        const w = &self.conn.wire_writer;
+        if (win.viewport_id != 0) {
+            try vp.WpViewport.setDestination(w, self.gpa, win.viewport_id, @intCast(win.width), @intCast(win.height));
+        } else if (win.uses_buffer_scale) {
+            try wlp.WlSurface.setBufferScale(w, self.gpa, win.wl_surface_id, @intCast(win.alloc_scale120 / scale_mod.one));
+        } else return;
+        try self.conn.sendMessage(w.finish());
     }
 
     /// Shm present path: map -> blit -> attach/damage/frame/commit.
@@ -1319,6 +1373,7 @@ pub const Wayland = struct {
                 else => unreachable,
             }
 
+            try self.sendSurfaceScale(win);
             try wlp.WlSurface.attach(w, gpa, win.wl_surface_id, buf.buffer_id, 0, 0);
             try self.conn.sendMessage(w.finish());
             try wlp.WlSurface.damageBuffer(w, gpa, win.wl_surface_id, 0, 0, @intCast(width), @intCast(height));
@@ -1370,6 +1425,7 @@ pub const Wayland = struct {
         self.device.unmapResource(target);
 
         // Wire up the wl_surface: attach, damage, frame callback, commit.
+        try self.sendSurfaceScale(win);
         try wlp.WlSurface.attach(w, gpa, win.wl_surface_id, buf.buffer_id, 0, 0);
         try self.conn.sendMessage(w.finish());
 
@@ -1612,6 +1668,13 @@ pub const Wayland = struct {
         self.conn.sendMessage(wire.finish()) catch return;
     }
 
+    fn surfaceScale(ptr: *anyopaque, sid: id_mod.SurfaceId) f32 {
+        for (cast(ptr).surfaces.items) |win| {
+            if (win.id == sid) return scale_mod.toFloat(win.scale120);
+        }
+        return 1;
+    }
+
     const vtable = lattice_backend.VTable{
         .capabilities = capabilities,
         .seatCapabilities = seatCapabilities,
@@ -1628,6 +1691,7 @@ pub const Wayland = struct {
         .renderDevice = renderDeviceVt,
         .applyPointerConstraint = applyPointerConstraint,
         .setCursorVisible = setCursorVisible,
+        .surfaceScale = surfaceScale,
         .windowCommand = windowCommand,
     };
 };

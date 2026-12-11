@@ -23,8 +23,10 @@ const rp = @import("relative_pointer");
 const constraints = @import("pointer_constraints");
 const tv2 = @import("tablet_v2");
 const deco = @import("xdg_decoration");
+const fs = @import("fractional_scale");
 
 const input_mod = @import("input.zig");
+const scale_mod = @import("scale.zig");
 
 const client = wl.client;
 
@@ -104,6 +106,9 @@ pub const LogicalEvent = union(enum) {
     wl_relative_motion: struct { dx: f64, dy: f64, dx_unaccel: f64, dy_unaccel: f64 },
     /// zwp_locked_pointer_v1 or zwp_confined_pointer_v1: the parent applied or dropped the constraint.
     wl_constraint_state: struct { active: bool },
+    /// wp_fractional_scale_v1.preferred_scale, in 120ths.
+    wl_preferred_scale: struct { scale120: u32 },
+    wl_preferred_buffer_scale: struct { factor: i32 },
     /// zwp_tablet_seat_v2.tablet_added: parent advertises a new tablet; new_id is the object id.
     tablet_seat_tablet_added: struct { new_id: u32 },
     /// zwp_tablet_seat_v2.tool_added: parent advertises a new tool; new_id is the object id.
@@ -317,6 +322,21 @@ pub fn classify(
         return .{ .wl_constraint_state = .{ .active = op == .confined } };
     }
 
+    if (interface == &fs.WpFractionalScaleV1.interface) {
+        const op = toOpcode(fs.WpFractionalScaleV1.EventOpcode, opcode) orelse return .other;
+        return switch (op) {
+            .preferred_scale => .{ .wl_preferred_scale = .{ .scale120 = args[0].uint } },
+        };
+    }
+
+    if (interface == &wlp.WlSurface.interface) {
+        const op = toOpcode(wlp.WlSurface.EventOpcode, opcode) orelse return .other;
+        return switch (op) {
+            .preferred_buffer_scale => .{ .wl_preferred_buffer_scale = .{ .factor = args[0].int } },
+            else => .other,
+        };
+    }
+
     if (interface == &tv2.ZwpTabletSeatV2.interface) {
         const op = toOpcode(tv2.ZwpTabletSeatV2.EventOpcode, opcode) orelse return .other;
         return switch (op) {
@@ -384,8 +404,8 @@ pub fn translate(
                         win.height = @intCast(cfg.height);
                         return event_mod.Event{ .resized = .{
                             .surface = win.id,
-                            .width = @intCast(cfg.width),
-                            .height = @intCast(cfg.height),
+                            .width = win.pixelWidth(),
+                            .height = win.pixelHeight(),
                         } };
                     }
                 }
@@ -435,6 +455,8 @@ pub fn translate(
         .wl_seat_capabilities,
         .wl_relative_motion,
         .wl_constraint_state,
+        .wl_preferred_scale,
+        .wl_preferred_buffer_scale,
         .tablet_seat_tablet_added,
         .tablet_seat_tool_added,
         .tablet_tool_proximity_in,
@@ -514,6 +536,25 @@ fn findOutputAccum(w: *Wayland, oid: u32) ?*outputs_mod.OutputAccum {
     return null;
 }
 
+/// Apply a scale from the parent. A redraw only follows once the surface is
+/// configured, because a buffer must not be attached before that.
+fn setScale(win: *window_mod.Window, scale120: u32, sink: lattice_backend.EventSink, sink_ctx: *anyopaque) void {
+    if (scale120 == 0 or scale120 == win.scale120) return;
+    win.scale120 = scale120;
+    sink(sink_ctx, .{ .scale_changed = .{ .surface = win.id, .scale = scale_mod.toFloat(scale120) } });
+    sink(sink_ctx, .{ .resized = .{ .surface = win.id, .width = win.pixelWidth(), .height = win.pixelHeight() } });
+    if (win.configured) sink(sink_ctx, .{ .redraw_requested = win.id });
+}
+
+/// Emit an input event, with its position in the pixels of its surface.
+fn emitInput(w: *Wayland, input: event_mod.InputEvent, sid: id_mod.SurfaceId, sink: lattice_backend.EventSink, sink_ctx: *anyopaque) void {
+    var scaled = input;
+    for (w.surfaces.items) |win| {
+        if (win.id == sid) scale_mod.scaleInput(&scaled, win.scale120);
+    }
+    sink(sink_ctx, .{ .input = scaled });
+}
+
 /// Process a single decoded event: apply side effects and emit to sink.
 fn handleEvent(
     w: *Wayland,
@@ -537,8 +578,8 @@ fn handleEvent(
 
                 sink(sink_ctx, .{ .window_configured = .{
                     .surface = win.id,
-                    .width = win.width,
-                    .height = win.height,
+                    .width = win.pixelWidth(),
+                    .height = win.pixelHeight(),
                     .decoration_mode = win.decoration_mode,
                     .state = win.state,
                 } });
@@ -554,8 +595,8 @@ fn handleEvent(
                     win.height = @intCast(cfg.height);
                     sink(sink_ctx, event_mod.Event{ .resized = .{
                         .surface = win.id,
-                        .width = @intCast(cfg.width),
-                        .height = @intCast(cfg.height),
+                        .width = win.pixelWidth(),
+                        .height = win.pixelHeight(),
                     } });
                 }
                 // 0x0 means "you choose" - no event emitted.
@@ -850,7 +891,7 @@ fn handleEvent(
             };
             if (surf) |s| {
                 if (input_mod.inputFromLogical(logical, s)) |iev| {
-                    sink(sink_ctx, .{ .input = iev });
+                    emitInput(w, iev, s, sink, sink_ctx);
                 }
             }
         },
@@ -863,6 +904,21 @@ fn handleEvent(
                 .dx_unaccel = m.dx_unaccel,
                 .dy_unaccel = m.dy_unaccel,
             } } });
+        },
+
+        .wl_preferred_scale => |p| {
+            for (w.surfaces.items) |*win| {
+                if (win.fractional_id == ev.object_id) setScale(win, p.scale120, sink, sink_ctx);
+            }
+        },
+
+        .wl_preferred_buffer_scale => |p| {
+            for (w.surfaces.items) |*win| {
+                if (win.wl_surface_id != ev.object_id) continue;
+                if (!win.desc.hidpi or win.fractional_id != 0) continue;
+                win.uses_buffer_scale = true;
+                setScale(win, scale_mod.fromInteger(p.factor), sink, sink_ctx);
+            }
         },
 
         .wl_constraint_state => |c| {
@@ -929,12 +985,12 @@ fn handleEvent(
                 break :blk null;
             };
             if (surf) |s| {
-                sink(sink_ctx, .{ .input = .{ .tablet_axis = .{
+                emitInput(w, .{ .tablet_axis = .{
                     .surface = s,
                     .x = w.tablet_pending_x,
                     .y = w.tablet_pending_y,
                     .pressure = w.tablet_pending_pressure,
-                } } });
+                } }, s, sink, sink_ctx);
             }
         },
 
@@ -1251,4 +1307,18 @@ test "classify pointer constraint events report the active state" {
     try std.testing.expect(confined.wl_constraint_state.active);
     const unconfined = classify(&constraints.ZwpConfinedPointerV1.interface, @backingInt(constraints.ZwpConfinedPointerV1.EventOpcode.unconfined), &.{});
     try std.testing.expect(!unconfined.wl_constraint_state.active);
+}
+
+test "classify wp_fractional_scale.preferred_scale" {
+    const args = [_]wl.Argument{.{ .uint = 180 }};
+    const r = classify(&fs.WpFractionalScaleV1.interface, @backingInt(fs.WpFractionalScaleV1.EventOpcode.preferred_scale), &args);
+    try std.testing.expect(r == .wl_preferred_scale);
+    try std.testing.expectEqual(@as(u32, 180), r.wl_preferred_scale.scale120);
+}
+
+test "classify wl_surface.preferred_buffer_scale" {
+    const args = [_]wl.Argument{.{ .int = 2 }};
+    const r = classify(&wlp.WlSurface.interface, @backingInt(wlp.WlSurface.EventOpcode.preferred_buffer_scale), &args);
+    try std.testing.expect(r == .wl_preferred_buffer_scale);
+    try std.testing.expectEqual(@as(i32, 2), r.wl_preferred_buffer_scale.factor);
 }

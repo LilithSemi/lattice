@@ -66,6 +66,8 @@ pub const VTable = struct {
     windowCommand: ?*const fn (self: *anyopaque, surface: id.SurfaceId, command: window_chrome.Command) anyerror!void = null,
     /// Show or hide the host cursor over a surface. Backends with no host cursor leave this null.
     setCursorVisible: ?*const fn (self: *anyopaque, surface: id.SurfaceId, visible: bool) void = null,
+    /// Pixels per logical unit for a surface. Backends that do not scale leave this null.
+    surfaceScale: ?*const fn (self: *anyopaque, surface: id.SurfaceId) f32 = null,
     deinit: *const fn (self: *anyopaque) void,
 };
 
@@ -119,6 +121,10 @@ pub const Backend = struct {
     pub fn setCursorVisible(self: Backend, s: id.SurfaceId, visible: bool) void {
         const set = self.vtable.setCursorVisible orelse return;
         set(self.ptr, s, visible);
+    }
+    pub fn surfaceScale(self: Backend, s: id.SurfaceId) f32 {
+        const get = self.vtable.surfaceScale orelse return 1;
+        return get(self.ptr, s);
     }
     pub fn windowCommand(self: Backend, s: id.SurfaceId, command: window_chrome.Command) !void {
         const send = self.vtable.windowCommand orelse return error.Unsupported;
@@ -274,4 +280,5 @@ test "applyPointerConstraint is callable on a backend (no-op default)" {
     b.applyPointerConstraint(.{ .kind = .none, .region = null });
     b.applyPointerConstraint(.{ .kind = .lock, .region = .{ .x = 0, .y = 0, .width = 800, .height = 600 } });
     b.setCursorVisible(id.SurfaceId.from(1), false);
+    try std.testing.expectEqual(@as(f32, 1), b.surfaceScale(id.SurfaceId.from(1)));
 }
