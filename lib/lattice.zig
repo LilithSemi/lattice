@@ -76,6 +76,7 @@ pub const outputs_internal = if (enabled.client_wayland) @import("lattice/backen
 pub const shmbuffer_internal = if (enabled.client_wayland) @import("lattice/backend/wayland/shmbuffer.zig") else void;
 pub const dispatch_internal = if (enabled.client_wayland) @import("lattice/backend/wayland/dispatch.zig") else void;
 pub const wayland_color_internal = if (enabled.client_wayland) @import("lattice/backend/wayland/color.zig") else void;
+pub const wayland_window_internal = if (enabled.client_wayland) @import("lattice/backend/wayland/window.zig") else void;
 pub const surface_state_internal = if (enabled.compositor_wayland) @import("lattice/compositor/surface_state.zig") else void;
 
 pub const compositor_types = if (enabled.compositor_wayland) @import("lattice/compositor/hosted.zig") else void;
